@@ -439,3 +439,120 @@ def test_체결누적_매수매도_부호():
     assert [r["medosu"] for r in f] == ["매수", "매도"]
     assert [r["cheqty"] for r in f] == [3, 2]                    # 절대값(수량)
     assert f[0]["status"] == "체결"
+
+
+# ── 미체결: 세션별 TR(주간 t0434 / 야간 CCENQ30100) + 전환 시 리셋 (운영로그 2026-11-30) ──
+class FakeNightOrdersApi(FakeNightApi):
+    def __init__(self, bal_rows=None, hist=None):
+        super().__init__(bal_rows or [])
+        self.hist = hist or []
+        self.hist_calls = 0
+
+    def get_order_history(self, code=""):
+        self.hist_calls += 1
+        return {"CCENQ30100OutBlock3": self.hist}
+
+
+def _day_leftovers():
+    # 11/30 실제: 주간 종가 동시호가에 낸 매수 10계약 3건 — 장 마감 뒤에도 t0434에 잔량 그대로.
+    return [{"ordno": n, "expcode": "A756C000", "medosu": "매수", "ordrem": 10, "price": p}
+            for n, p in ((4557, "1325.6"), (4556, "1325.4"), (4554, "1325.2"))]
+
+
+def _open_sess_store(day_orders, night_hist):
+    sess = {"s": "day"}
+    t = {"now": 0.0}
+    api = FakeApi(orders=day_orders)
+    napi = FakeNightOrdersApi(hist=night_hist)
+    s = MarketDataStore(api, code_prefix="A756", clock=lambda: t["now"],
+                        night_api=napi, session=lambda: sess["s"])
+    return s, sess, t, api, napi
+
+
+def test_주간에서_야간_넘어가면_주간미체결_버리고_야간TR로_조회():
+    s, sess, t, api, napi = _open_sess_store(_day_leftovers(), night_hist=[])
+    assert len(s.open_orders_exec()) == 3          # 주간: t0434 미체결 3건
+    sess["s"] = "closed"                           # 장 사이: 직전(주간) 기준 유지
+    t["now"] = 100.0
+    s.open_orders_exec()
+    assert napi.hist_calls == 0
+    sess["s"] = "night"                            # 야간장 열림(JIF)
+    t["now"] = 200.0
+    assert s.open_orders_exec() == []              # 주간 주문 버림 + 야간 조회 결과 없음
+    assert napi.hist_calls == 1
+    n_t0434 = len(api.chegb_used)
+    t["now"] = 300.0
+    s.invalidate_open_orders()
+    s.open_orders_exec()
+    assert len(api.chegb_used) == n_t0434          # 야간 중엔 t0434 안 부름
+
+
+def test_야간_재시작해도_t0434_안씀():
+    # 11/30 20:48 재실행: 새 저장소가 야간에 바로 뜨면 처음부터 CCENQ30100.
+    s, sess, t, api, napi = _open_sess_store(_day_leftovers(), night_hist=[])
+    sess["s"] = "night"
+    assert s.open_orders_exec() == []
+    assert api.chegb_used == [] and napi.hist_calls == 1
+
+
+def test_야간_미체결_CCENQ30100_정규화():
+    hist = [
+        {"OrdNo": "0000000123", "FnoIsuNo": "A756C000", "BnsTpNm": "매수", "OrdQty": 2,
+         "ExecQty": 0, "UnercQty": 2, "OrdPrc": "1330.10", "OrdTime": "180501000"},
+        {"OrdNo": "124", "FnoIsuNo": "A756C000", "BnsTpCode": "1", "OrdQty": 2,
+         "ExecQty": 1, "UnercQty": 1, "OrdPrc": "1330.30"},
+        {"OrdNo": "124", "FnoIsuNo": "A756C000", "BnsTpCode": "1", "OrdQty": 2,
+         "ExecQty": 0, "UnercQty": 2, "OrdPrc": "1330.30"},           # 같은 주문의 이전 행
+        {"OrdNo": "125", "FnoIsuNo": "A756C000", "BnsTpNm": "매수", "UnercQty": 0},   # 체결완료
+        {"OrdNo": "126", "FnoIsuNo": "B999C000", "BnsTpNm": "매수", "UnercQty": 5},   # 다른 종목
+    ]
+    s, sess, t, api, napi = _open_sess_store([], night_hist=hist)
+    sess["s"] = "night"
+    got = sorted(s.open_orders_exec(), key=lambda o: o["ordno"])
+    assert got == [
+        {"ordno": "123", "side": "buy", "remaining": 2, "price": 1330.1},
+        {"ordno": "124", "side": "sell", "remaining": 1, "price": 1330.3},
+    ]
+
+
+def test_야간에서_주간_넘어가도_미체결_리셋():
+    hist = [{"OrdNo": "77", "FnoIsuNo": "A756C000", "BnsTpNm": "매수", "UnercQty": 2, "OrdPrc": "1"}]
+    s, sess, t, api, napi = _open_sess_store([], night_hist=hist)
+    sess["s"] = "night"
+    assert len(s.open_orders_exec()) == 1
+    sess["s"] = "day"
+    t["now"] = 100.0
+    assert s.open_orders_exec() == []              # 야간 주문 버리고 t0434(비어 있음)
+    assert api.chegb_used == ["2"]
+
+
+def test_전환때_봇이_낸_주간_pending도_버림():
+    s, sess, t, api, napi = _open_sess_store([], night_hist=[])
+    s.open_orders_exec()
+    s.note_placed("900", "buy", 2, 1325.0)         # 주간에 낸 주문(통보 못 받음)
+    assert len(s.open_orders_exec()) == 1
+    sess["s"] = "night"
+    assert s.open_orders_exec() == []
+
+
+def test_주문없음_02259면_미체결에서_빼고_다시_안받음():
+    s, sess, t, api, napi = _open_sess_store(_day_leftovers(), night_hist=[])
+    assert len(s.open_orders_exec()) == 3
+    s.drop_dead_order("4557")
+    t["now"] = 100.0
+    s.invalidate_open_orders()
+    ids = {o["ordno"] for o in s.open_orders_exec()}
+    assert ids == {"4556", "4554"}                 # t0434가 또 줘도 #4557은 제외
+
+
+def test_야간_미체결조회_실패해도_주문_안막힘():
+    class Boom(FakeNightOrdersApi):
+        def get_order_history(self, code=""):
+            raise RuntimeError("CCENQ30100 실패")
+
+    sess = {"s": "night"}
+    s = MarketDataStore(FakeApi(orders=_day_leftovers()), code_prefix="A756", clock=lambda: 0.0,
+                        night_api=Boom(), session=lambda: sess["s"])
+    assert s.open_orders_exec() == []              # 예외 없이 빈 목록(t0434로 폴백도 안 함)
+    s.note_placed("7001", "buy", 2, 1330.0)
+    assert [o["ordno"] for o in s.open_orders_exec()] == ["7001"]   # 봇 주문은 추적

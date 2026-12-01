@@ -259,3 +259,39 @@ def test_야간_포지션은_CCENQ90200을_정규화해_계산():
     ])
     broker, _store = _night_broker(api)
     assert broker.get_position() == -2   # -3 + 1
+
+
+def test_취소가_02259면_미체결에서_빠져_대기안함():
+    # 11/30: 거래소에 없는 주문 취소 → 02259. 취소확인 통보가 영영 안 오므로 바로 뺀다.
+    class Api02259(FakeFuturesAPI):
+        def cancel_order(self, code, ordno, qty):
+            self.cancelled.append((code, ordno, qty))
+            return {"rsp_cd": "02259", "rsp_msg": "원주문번호에 해당하는 주문내용이 없습니다."}
+
+    rows = [{"ordno": "4557", "expcode": "A756C000", "ordrem": 10, "medosu": "매수", "price": "1325.6"}]
+    api = Api02259(rows)
+    store = MarketDataStore(api, code_prefix="A756")
+    broker = LSDayFuturesBroker(store, api, "A756C000")
+    assert len(broker.get_open_orders()) == 1
+    broker.cancel("4557")
+    assert ("A756C000", 4557, 10) in api.cancelled
+    assert store.find_open("4557") is None
+    store.invalidate_open_orders()
+    store._open_at = None                          # 강제 재조회 — t0434가 또 줘도
+    assert broker.get_open_orders() == []
+
+
+def test_취소_02259가_예외로_와도_처리():
+    from lsapi.exceptions import LSAPIError
+
+    class ApiRaise(FakeFuturesAPI):
+        def cancel_order(self, code, ordno, qty):
+            raise LSAPIError("[02259] 주문내용 없음", code="02259")
+
+    rows = [{"ordno": "4554", "expcode": "A756C000", "ordrem": 10, "medosu": "매수", "price": "1325.2"}]
+    api = ApiRaise(rows)
+    store = MarketDataStore(api, code_prefix="A756")
+    broker = LSDayFuturesBroker(store, api, "A756C000")
+    broker.get_open_orders()
+    broker.cancel("4554")
+    assert store.find_open("4554") is None

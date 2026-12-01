@@ -141,10 +141,10 @@ def test_snapshot은_미체결먼저_포지션나중():
     s.note_placed("5001", "buy", 2, 1370.7)
     real_fetch = s._fetch_open_raw
 
-    def fetch_during_fill():                 # t0434 HTTP 도중 C01 도착
+    def fetch_during_fill(kind="day"):                 # t0434 HTTP 도중 C01 도착
         feed.net += 2
         s.apply_fill("5001", 2)
-        return real_fetch()
+        return real_fetch(kind)
 
     s._fetch_open_raw = fetch_during_fill
     s.invalidate_open_orders()

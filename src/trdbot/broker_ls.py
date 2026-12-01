@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Callable, Literal
 
-from lsapi.exceptions import LSOrderError
+from lsapi.exceptions import LSAPIError, LSOrderError
 from lsapi.futures import FuturesAPI, NightFuturesAPI, session_now
 from lsapi.util import redact
 from trdbot.datastore import MarketDataStore
@@ -28,6 +28,9 @@ Side = Literal["buy", "sell"]
 
 # 미국달러선물 1계약 호가단위(실측). 호가 성길 때 폴백.
 USD_FUTURES_TICK = 0.10
+
+# 취소 거부 '원주문번호에 해당하는 주문내용이 없습니다' — 거래소에 그 주문이 없음.
+_NO_SUCH_ORDER = "02259"
 
 
 def _order_no(tr: str, resp: dict, side: str, qty: int, price: float, code: str) -> str:
@@ -61,8 +64,17 @@ def _cancel(store: MarketDataStore, api, code: str, order_no: str) -> None:
         return
     target = found["expcode"] or code
     logger.info("취소요청 #%s 잔%d %s", order_no, found["remaining"], target)
-    resp = api.cancel_order(target, int(order_no), found["remaining"])
+    try:
+        resp = api.cancel_order(target, int(order_no), found["remaining"])
+    except LSAPIError as e:
+        if str(e.code) != _NO_SUCH_ORDER:
+            raise
+        resp = {"rsp_cd": e.code, "rsp_msg": str(e)}
     logger.info("취소응답 #%s [%s %s]", order_no, resp.get("rsp_cd"), resp.get("rsp_msg"))
+    if str(resp.get("rsp_cd")) == _NO_SUCH_ORDER:
+        # 거래소에 없는 주문(이미 소멸/다른 세션 주문) → 취소확인 통보가 영영 안 온다. 미체결에서 뺀다.
+        store.drop_dead_order(order_no)
+        return
     store.mark_cancel_requested(order_no)  # 장부엔 남김 — H01 취소확인/C01 체결 통보로 제거
     store.invalidate_open_orders()         # 취소 → 미체결 변동
 

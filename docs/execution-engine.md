@@ -207,7 +207,7 @@ maker 엔진은 (현재 원달러선물잔고 → 목표계약수) 차이를 `qt
     **executor+실주문 end-to-end 검증(롱/숏)**.
   - `LSNightFuturesBroker`(야간, NightFuturesAPI) — 호가 t8457(모의 검증). 주문/잔고는 **LS 공식 명세**:
     포지션 CCENQ90200 OutBlock3(FnoIsuNo·UnsttQty·BnsTpNm) / 주문 CCENT00100(OutBlock2.OrdNo) /
-    체결 CCENQ30100 OutBlock3(OrdNo·ExecQty·UnercQty). ⚠️ **모의 야간 주문/잔고 미제공(01900) → 실거래 검증 대기**.
+    미체결 CCENQ30100 OutBlock3(OrdNo·UnercQty·BnsTpNm·OrdPrc, 주문번호별 최소 잔량). **야간엔 t0434를 쓰지 않는다** — 장 마감 뒤에도 소멸한 주간 주문을 잔량 그대로 돌려줘 야간 주문이 막혔다(2026-11-30). 세션 전환(JIF) 때 미체결을 리셋하고 그 세션 TR로 다시 조회, 취소 02259(주문 없음)는 미체결에서 제외. ⚠️ CCENQ30100 응답 필드는 첫 야간 로그(`미체결 조회(CCENQ30100)`)로 확인 필요.
   - `SessionRoutingBroker` — `session_now`(주간 08:45~15:45 / 야간 18:00~06:00)로 어댑터 자동 선택. executor는 세션 모름.
   - 미국달러선물 야간은 주간과 **같은 코드(A7567000)** 를 야간 TR로 거래(확인됨). 세션 판정은 현재 시간 기반(장운영 TR 보강은 추후).
 
