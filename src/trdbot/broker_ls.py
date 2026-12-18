@@ -98,7 +98,7 @@ class LSDayFuturesBroker:
         self._store = store
         self.api = api
         self.code = code
-        self.position_prefix = position_prefix or code[:4]  # 'A756' = 미국달러선물
+        self.position_prefix = position_prefix or code[:3]  # 'A75' = 미국달러선물(4번째 글자는 연도라 빼야 연도가 바뀌는 차근월도 포함)
         # 실시간 호가(FH9) 캐시 getter. 비어있지 않으면 REST(t2112) 대신 사용.
         self._orderbook_source = orderbook_source
 
@@ -179,7 +179,7 @@ class LSNightFuturesBroker:
         self._store = store
         self.api = api
         self.code = code
-        self.position_prefix = position_prefix or code[:4]
+        self.position_prefix = position_prefix or code[:3]
 
     def get_orderbook(self) -> dict:
         return self.api.get_orderbook(self.code).get("t8457OutBlock", {})

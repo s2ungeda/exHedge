@@ -69,37 +69,46 @@ def _test_nofill_ticks() -> int:
         return 0
 
 
-def usd_futures_options(rows: list[dict]) -> list[str]:
-    """t8426(상품선물마스터) 행 → 미국달러선물 월물 코드 [근월, 차근월] 2개.
+# 마스터 조회가 실패했을 때만 쓰는 종목군 접두(최후 폴백). 평소엔 마스터(t8426)에서 구한다.
+_USD_FAMILY_FALLBACK = "A75"
+_USD_MONTHLY_RE = re.compile(r"^\s*미국달러\s*F\s*(\d{6})")
 
-    월물만 사용: shcode가 'A756'으로 시작(‘G756’ 플렉스·‘D756’ 스프레드 제외).
-    hname 'F YYYYMM' 만기로 정렬해 근월/차근월을 고른다. 콤보에는 코드만 표시한다.
+
+def _usd_monthly(rows: list[dict]) -> list[tuple[str, str]]:
+    """t8426(상품선물마스터) 행 → 미국달러선물 월물 [(YYYYMM, 코드)] 만기순.
+
+    종목코드는 연·월마다 바뀌므로 코드가 아니라 **종목명**('미국달러 F YYYYMM')으로 고른다.
+    플렉스('미국달러 플렉스 F')·스프레드('미국달러 SP')·다른 상품은 이름이 달라 빠진다.
     """
     cand: list[tuple[str, str]] = []
     for r in rows:
         sh = str(r.get("shcode", "") or "").strip()
-        hn = str(r.get("hname", "") or "")
-        if not sh.startswith("A756") or "플렉스" in hn:
-            continue
-        m = re.search(r"F\s*(\d{6})", hn)
-        if m:
-            cand.append((m.group(1), sh))   # (YYYYMM, 코드)
+        m = _USD_MONTHLY_RE.match(str(r.get("hname", "") or ""))
+        if sh and m:
+            cand.append((m.group(1), sh))
     cand.sort()
-    return [sh for _ym, sh in cand[:2]]
+    return cand
+
+
+def usd_futures_options(rows: list[dict]) -> list[str]:
+    """t8426 행 → 미국달러선물 월물 코드 [근월, 차근월] 2개. 콤보에는 코드만 표시한다."""
+    return [sh for _ym, sh in _usd_monthly(rows)[:2]]
 
 
 def usd_near_ym(rows: list[dict]) -> str | None:
     """t8426 행 → 미국달러선물 **근월물 결제월 YYYYMM**(만기·롤오버 계산용)."""
-    yms: list[str] = []
-    for r in rows:
-        sh = str(r.get("shcode", "") or "").strip()
-        hn = str(r.get("hname", "") or "")
-        if not sh.startswith("A756") or "플렉스" in hn:
-            continue
-        m = re.search(r"F\s*(\d{6})", hn)
-        if m:
-            yms.append(m.group(1))
-    return min(yms) if yms else None
+    cand = _usd_monthly(rows)
+    return cand[0][0] if cand else None
+
+
+def usd_futures_family(rows: list[dict]) -> str:
+    """t8426 행 → 미국달러선물 전 월물 코드의 **공통 접두**(잔고·미체결·체결 합산 대상 종목군).
+
+    상장된 모든 월물 코드에서 구하므로 연도가 바뀌어도 맞는다(예: A756C000·A7571000 → 'A75').
+    월물이 없으면 ''(호출측이 폴백).
+    """
+    codes = [sh for _ym, sh in _usd_monthly(rows)]
+    return os.path.commonprefix(codes) if codes else ""
 
 
 def _in_window(w: TimeWindow, t: dtime) -> bool:
@@ -165,8 +174,16 @@ class TradingApp:
             self._store_api = None
             self._night_api = None
         # 저장소는 세션별 REST 소스를 안다: 주간 t0441 / 야간 CCENQ90200(포지션 재동기화).
+        # 종목군(근월+차근월 …)은 마스터에서 구한다 — 코드가 연·월마다 바뀌므로 하드코딩하지 않는다.
+        self._master_rows: list[dict] = self._load_master_rows()
+        self._family = usd_futures_family(self._master_rows)
+        if not self._family:
+            self._family = _USD_FAMILY_FALLBACK
+            logger.warning("종목 마스터에서 미국달러선물 종목군을 못 구함 → 폴백 접두 %s 사용", self._family)
+        else:
+            logger.info("미국달러선물 종목군 접두: %s (마스터 기준)", self._family)
         self._store = MarketDataStore(
-            self._store_api, code_prefix="A756",
+            self._store_api, code_prefix=self._family,
             night_api=self._night_api, session=self._balance_session,
         )
         # 모니터를 같은 프로세스의 Toplevel 창으로 — 중앙저장소를 참조만(별도 프로세스/구독 없음).
@@ -176,7 +193,7 @@ class TradingApp:
             _acct = ""
         try:
             self._monitor: MonitorScreen | None = MonitorScreen(
-                code_prefix="A756", store=self._store, master=self.screen.root,
+                code_prefix=self._family, store=self._store, master=self.screen.root,
                 account=_acct, signal_token=self._signal_token)
             self._monitor.start()   # 초기 REST(bg) + 렌더
         except Exception:
@@ -270,6 +287,15 @@ class TradingApp:
             except Exception:
                 pass
 
+    def _load_master_rows(self) -> list[dict]:
+        """상품선물 마스터(t8426) 행. 실패하면 빈 목록(호출측 폴백)."""
+        try:
+            api = self._store_api or FuturesAPI(LSClient(market="futures"))
+            return api.get_commodity_future_master().get("t8426OutBlock", []) or []
+        except Exception:
+            logger.exception("종목 마스터(t8426) 조회 실패")
+            return []
+
     def _populate_symbols(self) -> None:
         """t8426으로 미국달러선물 근월/차근월 코드를 조회해 종목 콤보를 채운다(기본 근월).
 
@@ -280,7 +306,7 @@ class TradingApp:
                 api = FuturesAPI(self._data_client)   # 영속 데이터 클라이언트 재사용
             else:
                 api = FuturesAPI(LSClient(market="futures"))
-            rows = api.get_commodity_future_master().get("t8426OutBlock", [])
+            rows = self._master_rows or self._load_master_rows()
             codes = usd_futures_options(rows)
             if not codes:
                 return
@@ -361,6 +387,7 @@ class TradingApp:
         # 실시간 피드 — 호가/체결 출처. 체결(C01)·변동알림(O01/H01)을 저장소·모니터로 보냄.
         self.rt = RealtimeFeed(
             code=cfg.code, market="futures", account=acct, on_event=self._on_status,
+            position_prefix=self._family,      # 종목군(마스터 기준) — 차근월 체결·접수도 반영
             on_fill=self._on_fill,             # C01 체결 → 미체결 즉시 차감/제거
             on_accept=self._on_accept,         # O01 접수 → 미체결 즉시 추가
             on_cancel=self._on_cancel,         # H01 정정취소 → 미체결 즉시 제거
@@ -374,10 +401,11 @@ class TradingApp:
         # 브로커는 저장소(포지션·미체결)에 위임 + 주문/호가(t2112)는 공용 api로.
         day = LSDayFuturesBroker(
             self._store, self._store_api, cfg.code,
-            orderbook_source=self.rt.day_orderbook,
+            orderbook_source=self.rt.day_orderbook, position_prefix=self._family,
         )
         # 야간도 같은 저장소에 위임(주간과 동일 구조) — 미체결/포지션이 pending+통보로 실시간.
-        night = LSNightFuturesBroker(self._store, self._night_api, cfg.code)
+        night = LSNightFuturesBroker(self._store, self._night_api, cfg.code,
+                                     position_prefix=self._family)
         self.broker = SessionRoutingBroker(day, night, now_hhmm=_now_hhmm)
 
         self.executor = Executor(

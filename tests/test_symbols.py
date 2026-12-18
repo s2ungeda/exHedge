@@ -27,3 +27,26 @@ def test_플렉스_스프레드_제외():
 
 def test_빈입력_빈목록():
     assert usd_futures_options([]) == []
+
+
+def test_연도가_바뀌는_차근월도_포함():
+    # 운영로그 2026-12-18: 근월 12월물(A756C000)의 차근월은 2027년 1월물(A7571000).
+    # 접두를 'A756'(연도 포함)으로 걸러 차근월이 콤보·잔고에서 빠졌었다.
+    rows = [
+        {"shcode": "A756C000", "hname": "미국달러 F 202612"},
+        {"shcode": "A7571000", "hname": "미국달러 F 202701"},
+        {"shcode": "A7572000", "hname": "미국달러 F 202702"},
+        {"shcode": "D7571C00", "hname": "미국달러 SP 2612-2701"},
+    ]
+    assert usd_futures_options(rows) == ["A756C000", "A7571000"]
+
+
+def test_종목군은_마스터_월물코드에서_구함():
+    from trdbot.app import usd_futures_family
+    assert usd_futures_family(_rows()) == "A756"          # 같은 연도 월물만 상장 → 그 공통 접두
+    rows = [{"shcode": "A756C000", "hname": "미국달러 F 202612"},
+            {"shcode": "A7571000", "hname": "미국달러 F 202701"},
+            {"shcode": "G7566Q10", "hname": "미국달러 플렉스 F 26"},
+            {"shcode": "A0050000", "hname": "코스피200 F 202607"}]
+    assert usd_futures_family(rows) == "A75"              # 연도가 걸치면 연도 앞까지
+    assert usd_futures_family([]) == ""

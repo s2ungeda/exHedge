@@ -556,3 +556,14 @@ def test_야간_미체결조회_실패해도_주문_안막힘():
     assert s.open_orders_exec() == []              # 예외 없이 빈 목록(t0434로 폴백도 안 함)
     s.note_placed("7001", "buy", 2, 1330.0)
     assert [o["ordno"] for o in s.open_orders_exec()] == ["7001"]   # 봇 주문은 추적
+
+
+def test_잔고는_연도가_다른_월물도_합산():
+    from trdbot.app import usd_futures_family
+    master = [{"shcode": "A756C000", "hname": "미국달러 F 202612"},
+              {"shcode": "A7571000", "hname": "미국달러 F 202701"}]
+    bal = [{"expcode": "A756C000", "jqty": "105", "medosu": "매수"},
+           {"expcode": "A7571000", "jqty": "120", "medosu": "매수"},
+           {"expcode": "A0166000", "jqty": "9", "medosu": "매수"}]    # 다른 상품 제외
+    s = MarketDataStore(FakeApi(bal=bal), code_prefix=usd_futures_family(master))
+    assert s.net_position() == 225

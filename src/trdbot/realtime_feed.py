@@ -79,13 +79,13 @@ class RealtimeFeed:
     ):
         # code: 호가를 구독할 종목 단축코드(예: 'A7567000' 미국달러선물 근월).
         # account: 체결통보(C01) 계좌등록 키. 없으면 C01 미구독(포지션은 REST 유지).
-        # position_prefix: 우리 종목군 접두('A756'). C01 expcode(표준코드)에 부분문자열로 포함됨.
+        # position_prefix: 우리 종목군 접두('A75' — 4번째 글자는 연도). C01 expcode(표준코드)에 부분문자열로 포함됨.
         self.code = code
         self._settings = settings or get_settings()
         self._token_manager = token_manager
         self._market = market
         self._account = account
-        self._prefix = position_prefix or code[:4]
+        self._prefix = position_prefix or code[:3]
         self._on_event = on_event
         self._on_fill = on_fill       # 체결(C01) 시 호출 → 미체결 캐시 무효화
         self._on_notice = on_notice   # 계좌 변동(C01/O01/H01) 시 → 중앙저장소 갱신
