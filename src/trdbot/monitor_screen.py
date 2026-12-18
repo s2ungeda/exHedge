@@ -57,7 +57,7 @@ ORD_COLS = [("주문번호", "ordno", 84), ("종목", "expcode", 90), ("구분",
 class MonitorScreen:
     def __init__(self, *, code_prefix: str = "", store: MarketDataStore | None = None,
                  master: tk.Misc | None = None, account: str = "", signal_token: str = ""):
-        # code_prefix: 종목군 필터(예 'A756'). store: 중앙저장소(임베디드 모드 — 앱이 소유).
+        # code_prefix: 종목군 필터(예 'A75'). store: 중앙저장소(임베디드 모드 — 앱이 소유).
         # master: 주어지면 Toplevel(봇 프로세스 안의 창), 없으면 단독 Tk(). account: 사용 계좌번호.
         # signal_token: 상단바 색을 발신처별로 구분(Meme=보라/앰버, 그 외=기본 남색).
         self.code_prefix = code_prefix
@@ -234,13 +234,26 @@ class MonitorScreen:
         from lsapi.futures import FuturesAPI
         from trdbot.realtime_feed import RealtimeFeed
         self._client = LSClient(market="futures")
-        self._store = MarketDataStore(FuturesAPI(self._client), code_prefix=self.code_prefix)
+        api = FuturesAPI(self._client)
+        # 종목코드는 연·월마다 바뀌므로 마스터(t8426)에서 근월물과 종목군을 구한다(하드코딩 금지).
+        code = ""
+        try:
+            from trdbot.app import usd_futures_family, usd_futures_options
+            rows = api.get_commodity_future_master().get("t8426OutBlock", []) or []
+            codes = usd_futures_options(rows)
+            code = codes[0] if codes else ""
+            if not self.code_prefix:
+                self.code_prefix = usd_futures_family(rows)
+        except Exception:
+            logger.exception("종목 마스터(t8426) 조회 실패 — 실시간 통보 없이 조회만")
+        self._store = MarketDataStore(api, code_prefix=self.code_prefix)
         try:
             acct = self._client.settings.account_for("futures")
         except Exception:
             acct = None
-        if acct:
-            code = (self.code_prefix + "7000") if self.code_prefix else "A7567000"
+        if acct and not code:
+            logger.warning("근월물 코드를 못 구해 실시간 통보를 구독하지 않음(조회 버튼으로만 갱신)")
+        if acct and code:
             # 통보로 저장소를 직접 갱신(접수→추가, 체결→차감, 취소→제거) — 임베디드와 동일.
             self._feed = RealtimeFeed(
                 code=code, market="futures", account=acct,
@@ -354,7 +367,7 @@ def main():
 
     from lsapi.logger import setup_logging
     setup_logging()
-    # 인자로 종목군 접두 전달 가능(예: python -m trdbot.monitor_screen A756). 없으면 전체.
+    # 인자로 종목군 접두 전달 가능(예: python -m trdbot.monitor_screen A75). 없으면 마스터에서 구한 미국달러선물.
     prefix = sys.argv[1] if len(sys.argv) > 1 else ""
     MonitorScreen(code_prefix=prefix).run()
 
